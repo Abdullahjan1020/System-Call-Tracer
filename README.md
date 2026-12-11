@@ -79,6 +79,9 @@ total                30        1
 5. Syscall names come from `src/syscall_names.h`, generated from
    `/usr/include/x86_64-linux-gnu/asm/unistd_64.h`.
 
+## Who wrote what:
+Solo project: all code written by Abdullah Jan
+
 ## Known limitations
 - x86-64 only; arguments are printed as raw hex (no string/struct decoding).
 - Follows only the main process (no `-f` for forks/threads).
