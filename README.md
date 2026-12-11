@@ -85,9 +85,6 @@ total                30        1
 - Ctrl+C reaches both tracer and child, so no summary is printed.
 - `exit_group` never returns, so it is printed with `= ?`.
 
-## Who wrote what
-- Abdullah Jan: ________ (e.g. tracer loop, register reading, summary table)
-- <Partner name>: ________ (e.g. tests, signal handling, report/slides)
 
 ## References
 - `man 2 ptrace`, `man 2 waitpid`, `man 2 execve`
