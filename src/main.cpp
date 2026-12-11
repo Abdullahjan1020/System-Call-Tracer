@@ -18,6 +18,9 @@ std::map<int, std::string> syscallNames = {
 #include "syscall_names.h"
 };
 
+bool jsonMode = false;   // --json FILE: har event ek JSON line, FILE mein (UI isi ko parhta hai)
+FILE* traceOut = stderr; // JSON isi stream mein jata hai, child ke stderr se alag
+
 // Number se naam nikalta hai; agar table mein na ho to "unknown_N"
 std::string getName(long nr) {
     std::map<int, std::string>::iterator it = syscallNames.find((int)nr);
@@ -36,9 +39,41 @@ void printSummary(std::map<std::string, int>& calls,
     fprintf(stderr, "%-16s %6d %8d\n", "total", total, totalErrors);
 }
 
+// JSON mode: ek syscall ki poori line (entry + exit ek saath, exit pe)
+void printJsonCall(const std::string& name, unsigned long long a[6],
+                   const char* ret, const char* err) {
+    fprintf(traceOut, "{\"type\":\"syscall\",\"name\":\"%s\",\"args\":["
+            "\"0x%llx\",\"0x%llx\",\"0x%llx\",\"0x%llx\",\"0x%llx\",\"0x%llx\"],"
+            "\"ret\":\"%s\",\"err\":", name.c_str(),
+            a[0], a[1], a[2], a[3], a[4], a[5], ret);
+    if (err) fprintf(traceOut, "\"%s\"}\n", err);
+    else fprintf(traceOut, "null}\n");
+}
+
+void printSummaryJson(std::map<std::string, int>& calls,
+                      std::map<std::string, int>& errors,
+                      int total, int totalErrors) {
+    fprintf(traceOut, "{\"type\":\"summary\",\"total\":%d,\"errors\":%d,\"calls\":{",
+            total, totalErrors);
+    bool first = true;
+    for (std::map<std::string, int>::iterator it = calls.begin(); it != calls.end(); ++it) {
+        fprintf(traceOut, "%s\"%s\":{\"calls\":%d,\"errors\":%d}", first ? "" : ",",
+                it->first.c_str(), it->second, errors[it->first]);
+        first = false;
+    }
+    fprintf(traceOut, "}}\n");
+}
+
 int main(int argc, char* argv[]) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <command> [args...]\n", argv[0]);
+    int cmd = 1;   // argv mein command kahan se shuru hoti hai
+    const char* jsonPath = nullptr;
+    if (argc > 1 && strcmp(argv[1], "--json") == 0) {
+        jsonMode = true;
+        jsonPath = argv[2];
+        cmd = 3;
+    }
+    if (argc <= cmd) {
+        fprintf(stderr, "Usage: %s [--json FILE] <command> [args...]\n", argv[0]);
         return 1;
     }
 
@@ -51,7 +86,7 @@ int main(int argc, char* argv[]) {
     if (pid == 0) {
         // Child: "mujhe trace karo" bol ke program chalao
         ptrace(PTRACE_TRACEME, 0, nullptr, nullptr);
-        execvp(argv[1], &argv[1]);
+        execvp(argv[cmd], &argv[cmd]);
         perror("execvp");
         _exit(1);
     }
@@ -64,9 +99,21 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    if (jsonMode) {
+        // JSON file parent mein khulti hai (fork ke baad), child ko nahi milti
+        traceOut = fopen(jsonPath, "w");
+        if (!traceOut) {
+            perror("fopen");
+            kill(pid, SIGKILL);
+            return 1;
+        }
+        setvbuf(traceOut, nullptr, _IOLBF, 0);
+    }
+
     // Syscall stops pe signal number SIGTRAP|0x80 aayega, taake
     // syscall stop aur asli signal stop mein 100% farak ho sake
-    ptrace(PTRACE_SETOPTIONS, pid, nullptr, PTRACE_O_TRACESYSGOOD);
+    // PTRACE_O_EXITKILL: tracer mar jaye to child bhi khatam (orphan na rahe)
+    ptrace(PTRACE_SETOPTIONS, pid, nullptr, PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL);
 
     std::map<std::string, int> calls;
     std::map<std::string, int> errors;
@@ -88,14 +135,20 @@ int main(int argc, char* argv[]) {
         if (WIFEXITED(status)) {
             if (inSyscall) {
                 // exit_group kabhi return nahi hota
-                fprintf(stderr, ") = ?\n");
+                if (jsonMode) printJsonCall(pendingName, args, "?", nullptr);
+                else fprintf(stderr, ") = ?\n");
             }
-            fprintf(stderr, "+++ exited with %d +++\n", WEXITSTATUS(status));
+            if (jsonMode) fprintf(traceOut, "{\"type\":\"exit\",\"code\":%d}\n", WEXITSTATUS(status));
+            else fprintf(stderr, "+++ exited with %d +++\n", WEXITSTATUS(status));
             break;
         }
         if (WIFSIGNALED(status)) {
-            if (inSyscall) fprintf(stderr, ") = ?\n");
-            fprintf(stderr, "+++ killed by %s +++\n", strsignal(WTERMSIG(status)));
+            if (inSyscall) {
+                if (jsonMode) printJsonCall(pendingName, args, "?", nullptr);
+                else fprintf(stderr, ") = ?\n");
+            }
+            if (jsonMode) fprintf(traceOut, "{\"type\":\"killed\",\"signal\":\"%s\"}\n", strsignal(WTERMSIG(status)));
+            else fprintf(stderr, "+++ killed by %s +++\n", strsignal(WTERMSIG(status)));
             break;
         }
         if (!WIFSTOPPED(status)) continue;
@@ -118,9 +171,12 @@ int main(int argc, char* argv[]) {
                 args[4] = regs.r8;
                 args[5] = regs.r9;
                 // Line ka pehla hissa abhi print, return value exit pe
-                fprintf(stderr, "%s(0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx",
-                        pendingName.c_str(), args[0], args[1], args[2],
-                        args[3], args[4], args[5]);
+                // (JSON mode mein poori line exit pe banegi)
+                if (!jsonMode) {
+                    fprintf(stderr, "%s(0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx",
+                            pendingName.c_str(), args[0], args[1], args[2],
+                            args[3], args[4], args[5]);
+                }
             } else {
                 // EXIT: return value rax mein
                 inSyscall = false;
@@ -132,19 +188,27 @@ int main(int argc, char* argv[]) {
                     // Error: -ret hi errno hai
                     errors[pendingName]++;
                     totalErrors++;
-                    fprintf(stderr, ") = -1 (%s)\n", strerror((int)-ret));
+                    if (jsonMode) printJsonCall(pendingName, args, "-1", strerror((int)-ret));
+                    else fprintf(stderr, ") = -1 (%s)\n", strerror((int)-ret));
                 } else if (pendingName == "mmap" || pendingName == "brk" ||
                            pendingName == "mremap") {
                     // Pointer wali calls hex mein
-                    fprintf(stderr, ") = 0x%llx\n", (unsigned long long)ret);
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)ret);
+                    if (jsonMode) printJsonCall(pendingName, args, buf, nullptr);
+                    else fprintf(stderr, ") = %s\n", buf);
                 } else {
-                    fprintf(stderr, ") = %lld\n", ret);
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "%lld", ret);
+                    if (jsonMode) printJsonCall(pendingName, args, buf, nullptr);
+                    else fprintf(stderr, ") = %s\n", buf);
                 }
             }
         } else {
             // ---- Signal stop (syscall nahi) ----
             // inSyscall ko toggle NAHI karna. Signal child ko wapas pass karo.
-            fprintf(stderr, "--- %s ---\n", strsignal(sig));
+            if (jsonMode) fprintf(traceOut, "{\"type\":\"signal\",\"name\":\"%s\"}\n", strsignal(sig));
+            else fprintf(stderr, "--- %s ---\n", strsignal(sig));
             sigToDeliver = sig;
         }
     }
@@ -155,6 +219,8 @@ int main(int argc, char* argv[]) {
         total++;
     }
 
-    printSummary(calls, errors, total, totalErrors);
+    if (jsonMode) printSummaryJson(calls, errors, total, totalErrors);
+    else printSummary(calls, errors, total, totalErrors);
+    if (jsonMode) fclose(traceOut);
     return 0;
 }

@@ -10,7 +10,8 @@ At the end it prints a summary table of calls and errors per syscall.
 Trace output goes to **stderr**; the traced program's own output is untouched.
 
 ## Requirements
-- Linux x86-64 (tested on Kali Linux VM), g++ with C++17
+- Linux x86-64 (tested on Ubuntu under WSL2 and on a Kali Linux VM), g++ with C++17
+- Web UI: Python 3 (standard library only) and any browser
 - No root needed (tracer only traces its own child)
 
 ## Build
@@ -19,15 +20,27 @@ make
 ```
 (or: `g++ -Wall -Wextra -std=c++17 -o mytrace src/main.cpp`)
 
-If the folder is a VM shared folder and the binary will not run, build elsewhere:
-`g++ -Wall -Wextra -std=c++17 -o ~/mytrace src/main.cpp`
+`make` also builds `tests/crash`. Keep the project inside the Linux filesystem
+(e.g. `~/System-Call-Tracer` in WSL), not in a shared Windows folder.
 
 ## Run
 ```bash
 ./mytrace <command> [args...]
 ./mytrace ls /tmp
 ./mytrace ls /nonexistent > out.txt 2>&1      # save the trace
+./mytrace --json trace.jsonl ls /tmp          # one JSON object per line, written to trace.jsonl
 ```
+
+## Web UI
+```bash
+python3 ui/server.py          # then open http://localhost:8000 in a browser
+```
+A small local server runs `./mytrace --json ...` for the command typed in the page and
+the page shows: a live table of every syscall (filter, errors-only), a plain-language
+explanation of any clicked call, statistics, a bar chart of the most used calls and the
+program's own output. In JSON mode the complete line of a call is written at exit, and the
+trace goes to its own file, so the program's output never mixes into it. The server only
+listens on `127.0.0.1`. The page also has an offline demo button.
 
 ## Sample output
 ```
@@ -53,11 +66,11 @@ total                30        1
 | `./mytrace nosuchcmd` | exec failure | tests/badcmd_output.txt |
 | `./mytrace` | no arguments, usage message | tests/noargs_output.txt |
 
-`tests/crash.cpp` is built with `g++ -o tests/crash tests/crash.cpp`.
+`tests/crash.cpp` is built by `make`.
 
 ## How it works (short)
 1. `fork()`; child calls `PTRACE_TRACEME` then `execvp()`.
-2. Parent sets `PTRACE_O_TRACESYSGOOD`, then loops on `PTRACE_SYSCALL` + `waitpid()`.
+2. Parent sets `PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL`, then loops on `PTRACE_SYSCALL` + `waitpid()`.
 3. Each syscall causes two stops (entry, exit). Entry: read `orig_rax` (number) and
    `rdi, rsi, rdx, r10, r8, r9` (arguments) with `PTRACE_GETREGS`. Exit: read `rax`
    (return value; values in -4095..-1 are errors, `-rax` is errno).
