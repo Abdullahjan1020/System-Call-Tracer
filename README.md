@@ -1,7 +1,7 @@
 # Topic 03: System-Call Tracer (mini strace)
 
 CS-330/333 Operating Systems, Semester Project (NUST)
-Members: Abdullah Jan (Reg. No: ________), <Partner name> (Reg. No: ________)
+Name: Abdullah Jan (CMS ID: 527940)
 
 ## What it does
 Runs a command under `ptrace()` and prints every system call with its name,
